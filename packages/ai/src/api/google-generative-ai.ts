@@ -34,14 +34,14 @@ import {
 	retainThoughtSignature,
 	supportsGoogleStrictToolSampling,
 } from "./google-shared.ts";
-import { buildBaseOptions } from "./simple-options.ts";
+import { buildBaseOptions, clampMaxTokensToContext } from "./simple-options.ts";
 
 export interface GoogleOptions extends StreamOptions {
 	toolChoice?: "auto" | "none" | "any";
 	thinking?: {
 		enabled: boolean;
 		budgetTokens?: number; // -1 for dynamic, 0 to disable
-		level?: GoogleThinkingLevel;
+		level?: GoogleThinkingLevel | "XHIGH";
 	};
 }
 
@@ -82,7 +82,7 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 			if (!apiKey) {
 				throw new Error(`No API key for provider: ${model.provider}`);
 			}
-			const client = createClient(model, apiKey, options?.headers);
+			const client = createClient(model, apiKey, options?.headers, options?.timeoutMs);
 			let params = buildParams(model, context, options);
 			const nextParams = await options?.onPayload?.(params, model);
 			if (nextParams !== undefined) {
@@ -101,7 +101,11 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 				const candidate = chunk.candidates?.[0];
 				if (candidate?.content?.parts) {
 					for (const part of candidate.content.parts) {
-						if (part.text !== undefined) {
+						if (
+							part.text !== undefined ||
+							(isGemini4Neon(model) && part.thoughtSignature && !part.functionCall)
+						) {
+							const text = part.text ?? "";
 							const isThinking = isThinkingPart(part);
 							if (
 								!currentBlock ||
@@ -136,7 +140,7 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 								}
 							}
 							if (currentBlock.type === "thinking") {
-								currentBlock.thinking += part.text;
+								currentBlock.thinking += text;
 								currentBlock.thinkingSignature = retainThoughtSignature(
 									currentBlock.thinkingSignature,
 									part.thoughtSignature,
@@ -144,11 +148,11 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 								stream.push({
 									type: "thinking_delta",
 									contentIndex: blockIndex(),
-									delta: part.text,
+									delta: text,
 									partial: output,
 								});
 							} else {
-								currentBlock.text += part.text;
+								currentBlock.text += text;
 								currentBlock.textSignature = retainThoughtSignature(
 									currentBlock.textSignature,
 									part.thoughtSignature,
@@ -156,7 +160,7 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 								stream.push({
 									type: "text_delta",
 									contentIndex: blockIndex(),
-									delta: part.text,
+									delta: text,
 									partial: output,
 								});
 							}
@@ -214,7 +218,10 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 				if (candidate?.finishReason) {
 					output.rawStopReason = candidate.finishReason;
 					output.stopReason = mapStopReason(candidate.finishReason);
-					if (output.content.some((b) => b.type === "toolCall")) {
+					if (
+						(!isGemini4Neon(model) || output.stopReason === "stop") &&
+						output.content.some((b) => b.type === "toolCall")
+					) {
 						output.stopReason = "toolUse";
 					}
 				}
@@ -303,6 +310,24 @@ export const streamSimple: StreamFunction<"google-generative-ai", SimpleStreamOp
 	}
 
 	const base = buildBaseOptions(model, context, options, apiKey);
+	if (isGemini4Neon(model)) {
+		// Gemini 4 Neon rejects legacy token budgets and MINIMAL. Off means LOW
+		// without thought summaries, not disabled server-side thinking.
+		const requested = options?.reasoning;
+		const level = requested ? clampThinkingLevel(model, requested) : "low";
+		const neonLevel: GoogleThinkingLevel | "XHIGH" =
+			level === "xhigh" || level === "max"
+				? "XHIGH"
+				: level === "high"
+					? "HIGH"
+					: level === "medium"
+						? "MEDIUM"
+						: "LOW";
+		return stream(model, context, {
+			...base,
+			thinking: { enabled: Boolean(requested), level: neonLevel },
+		} satisfies GoogleOptions);
+	}
 	if (!options?.reasoning) {
 		return stream(model, context, { ...base, thinking: { enabled: false } } satisfies GoogleOptions);
 	}
@@ -334,8 +359,11 @@ function createClient(
 	model: Model<"google-generative-ai">,
 	apiKey?: string,
 	optionsHeaders?: ProviderHeaders,
+	timeoutMs?: number,
 ): GoogleGenAI {
-	const httpOptions: { baseUrl?: string; apiVersion?: string; headers?: Record<string, string> } = {};
+	const httpOptions: { baseUrl?: string; apiVersion?: string; headers?: Record<string, string>; timeout?: number } =
+		{};
+	if (isGemini4Neon(model)) httpOptions.timeout = timeoutMs ?? 900_000;
 	if (model.baseUrl) {
 		httpOptions.baseUrl = model.baseUrl;
 		httpOptions.apiVersion = ""; // baseUrl already includes version path, don't append
@@ -359,11 +387,11 @@ function buildParams(
 	const contents = convertMessages(model, context);
 
 	const generationConfig: GenerateContentConfig = {};
-	if (options.temperature !== undefined) {
+	if (options.temperature !== undefined && !isGemini4Neon(model)) {
 		generationConfig.temperature = options.temperature;
 	}
 	if (options.maxTokens !== undefined) {
-		generationConfig.maxOutputTokens = options.maxTokens;
+		generationConfig.maxOutputTokens = isGemini4Neon(model) ? Math.min(options.maxTokens, 65_536) : options.maxTokens;
 	}
 
 	const functionCallingMode = context.tools?.length
@@ -378,7 +406,23 @@ function buildParams(
 		}),
 	};
 
-	if (options.thinking?.enabled && model.reasoning) {
+	if (isGemini4Neon(model)) {
+		// Preserve the single-segment API; long-decode continuation is not implemented.
+		config.maxOutputTokens = clampMaxTokensToContext(model, context, config.maxOutputTokens ?? 65_536);
+		if (options.thinking?.budgetTokens !== undefined) {
+			throw new Error("Gemini 4 Neon requires thinking levels, not thinking budgets");
+		}
+		const enabled = options.thinking?.enabled;
+		const level = enabled === false ? "LOW" : (options.thinking?.level ?? "HIGH");
+		if (!["LOW", "MEDIUM", "HIGH", "XHIGH"].includes(level)) {
+			throw new Error(`Unsupported Gemini 4 Neon thinking level: ${level}`);
+		}
+		// SDK 1.52.0 lacks XHIGH in its enum but forwards thinkingConfig unchanged.
+		config.thinkingConfig = {
+			thinkingLevel: level as ThinkingConfig["thinkingLevel"],
+			includeThoughts: enabled !== false,
+		};
+	} else if (options.thinking?.enabled && model.reasoning) {
 		const thinkingConfig: ThinkingConfig = { includeThoughts: true };
 		if (options.thinking.level !== undefined) {
 			// Cast to any since our GoogleThinkingLevel mirrors Google's ThinkingLevel enum values
@@ -408,6 +452,10 @@ function buildParams(
 }
 
 type ClampedThinkingLevel = Exclude<ThinkingLevel, "xhigh" | "max">;
+
+function isGemini4Neon(model: Model<"google-generative-ai">): boolean {
+	return model.id.toLowerCase() === "gemini-4-neon";
+}
 
 function isGemma4Model(model: Model<"google-generative-ai">): boolean {
 	return /gemma-?4/.test(model.id.toLowerCase());

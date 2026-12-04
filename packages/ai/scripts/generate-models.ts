@@ -10,6 +10,7 @@ import {
 	CLOUDFLARE_AI_GATEWAY_OPENAI_BASE_URL,
 	CLOUDFLARE_WORKERS_AI_BASE_URL,
 } from "../src/api/cloudflare.ts";
+import { GEMINI_4_NEON } from "../src/providers/google-neon.ts";
 import type {
 	AnthropicMessagesCompat,
 	Api,
@@ -2633,6 +2634,9 @@ async function generateModels() {
 		applyOpenAIToolSearchMetadata(model);
 		applyOpenAIExplicitPromptCacheMetadata(model);
 	}
+
+	// Keep the verified Neon metadata until upstream catalogs converge.
+	allModels.unshift(GEMINI_4_NEON);
 
 	// Group by provider and deduplicate by model ID
 	const providers: Record<string, Record<string, Model<any>>> = {};
