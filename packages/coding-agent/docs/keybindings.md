@@ -136,7 +136,6 @@ Press Command+C without a selection to enter copy mode at the mouse cursor. Arro
 | Keybinding id | Default | Description |
 |--------|---------|-------------|
 | `app.tools.expand` | `ctrl+o` | Collapse or expand tool output |
-| `app.output.toggleFull` | `ctrl+h` | Toggle full assistant output, showing rows normally omitted to fit the terminal |
 | `app.message.copy` | `ctrl+x` | Copy the last assistant message, or the selected message in `/tree` |
 | `app.message.followUp` | `alt+enter` | Queue follow-up message |
 | `app.message.dequeue` | `alt+up` | Restore queued messages to editor |

@@ -1,7 +1,7 @@
 import type { AssistantMessage } from "@dotkaio/dot-ai";
 import { Container, Markdown, type MarkdownTheme, Spacer, Text, truncateToWidth } from "@dotkaio/dot-tui";
 import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
-import { getTerminalOutputBudget, isFullOutputMode } from "../../../core/terminal-output-budget.ts";
+import { getTerminalOutputBudget } from "../../../core/terminal-output-budget.ts";
 import { getMarkdownTheme, theme } from "../theme/theme.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";
 
@@ -81,7 +81,7 @@ export class AssistantMessageComponent extends Container {
 
 	override render(width: number): string[] {
 		let lines = super.render(width);
-		const requestedMaxRows = isFullOutputMode() ? Number.POSITIVE_INFINITY : this.getMaxRows();
+		const requestedMaxRows = this.getMaxRows();
 		const maxRows =
 			requestedMaxRows === Number.POSITIVE_INFINITY
 				? Number.POSITIVE_INFINITY

@@ -4,21 +4,6 @@ const DEFAULT_TERMINAL_ROWS = 24;
 /** Editor, active status, and footer rows kept below assistant output. */
 export const INTERACTIVE_CHROME_ROWS = 5;
 
-/**
- * When enabled, assistant messages render without row truncation regardless of
- * the terminal budget (toggled by the app.output.toggleFull keybinding).
- */
-let fullOutputMode = false;
-
-export function isFullOutputMode(): boolean {
-	return fullOutputMode;
-}
-
-export function toggleFullOutputMode(): boolean {
-	fullOutputMode = !fullOutputMode;
-	return fullOutputMode;
-}
-
 export interface TerminalSize {
 	columns: number;
 	rows: number;
